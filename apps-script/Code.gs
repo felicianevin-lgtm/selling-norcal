@@ -67,9 +67,27 @@ function channelTag_(src) { return CHANNEL_TAGS[src] || (src ? ('AD-' + String(s
 function doPost(e) {
   let d = {};
   try { d = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (err) { d = {}; }
+
+  // QR scan ping from a q/<code>/ redirect page: one row on the Scans tab, nothing else.
+  if (d.action === 'scan') {
+    try { logScan_(d); } catch (err) { return out_({ ok: true, scan: false, error: String(err) }); }
+    return out_({ ok: true, scan: true });
+  }
+
   let offer = OFFERS[d.offer] ? d.offer : 'guide';
   if (PAUSED_OFFERS.indexOf(offer) >= 0) offer = 'contact';   // paused pieces are handled as a plain website contact
   const src = ((d.page || '').match(/[?&]src=([^&#]+)/) || [])[1] || (offer === 'contact' ? 'website' : '');
+
+  // Spam trap (12/4/2026): bots are parked on the Spam tab and never reach Follow Up Boss or the Leads tab.
+  const spam = spamReason_(d);
+  if (spam) {
+    try {
+      logToTab_(SPAM_TAB, ['Timestamp', 'Reason'].concat(LOG_HEADERS.slice(1, 11)),
+        [new Date(), spam, offer, d.name || '', d.email || '', d.phone || '', d.address || '', d.interest || '',
+         d.message || '', d.consent ? 'YES' : 'no', d.page || '', src]);
+    } catch (err) {}
+    return out_({ ok: true, logged: false });
+  }
 
   // 1) Follow Up Boss — only when the key is present (LIVE mode). Otherwise log-only.
   const key = PropertiesService.getScriptProperties().getProperty('FUB_API_KEY');
@@ -272,6 +290,84 @@ function logToSheet_(row) {
     sh.setFrozenRows(1);
   }
   sh.appendRow(row);
+}
+
+// Generic "append a row to a named tab, creating the tab + header row if needed"
+function logToTab_(tabName, headers, row) {
+  const ss = SpreadsheetApp.openById(LOG_SHEET_ID);
+  let sh = ss.getSheetByName(tabName);
+  if (!sh) sh = ss.insertSheet(tabName);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  sh.appendRow(row);
+}
+
+// ---- QR scan log ----------------------------------------------------------------------------------
+// Every printed QR goes through selling-norcal.com/q/<code>/, which pings this script before it redirects.
+// One row per scan: when, which code, what it is, phone or computer. It cannot say WHO scanned (every card
+// in a mailing carries the same code).
+const SCAN_TAB = 'Scans';
+const SCAN_LABELS = {
+  c1: "Postcard: It's Not the House (guide)", c2: 'Postcard: Where Your Buyer Lives (guide)',
+  c3: 'Postcard: We Noticed (guide)', c4: 'Postcard: The Second Launch (guide)',
+  c5: 'Postcard: Spring Is Five Months Away (guide)', c6: 'Postcard: Your Neighbors Are Asking (guide)',
+  c7: 'Postcard: Market Update (on hold, goes to home page)',
+  'home-value': 'Home value QR (postcards, book letter, guides)', merlot: '9033 Merlot Way neighbor postcard (video)'
+};
+function logScan_(d) {
+  const code = String(d.code || '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 30);
+  if (!code) return;
+  const ua = String(d.ua || '');
+  const device = /bot|crawl|spider|preview|facebookexternalhit|slurp|headless|lighthouse/i.test(ua) ? 'Bot / link preview'
+    : /iphone|ipad/i.test(ua) ? 'iPhone / iPad' : /android/i.test(ua) ? 'Android' : ua ? 'Computer' : '';
+  logToTab_(SCAN_TAB, ['Timestamp', 'Code', 'What it is', 'Device', 'Came from', 'Browser detail'],
+    [new Date(), code, SCAN_LABELS[code] || '', device, String(d.ref || '').slice(0, 200), ua.slice(0, 200)]);
+}
+
+// ---- Spam trap -------------------------------------------------------------------------------------
+// Returns a short reason when a submission is a bot, else ''. Checks, in order:
+//   hp  - hidden "company_site" field real people never see (the page sends it as d.hp)
+//   el  - milliseconds between page load and submit (d.el); under 3 seconds is not a person
+//   random-letter text like "DgBECYkydNyPjzDRxR" in the name / address / message
+// A submission with no d.el at all (an old cached page) is NOT treated as spam on that alone.
+const SPAM_TAB = 'Spam';
+function gibberish_(s) {
+  s = String(s || '').trim();
+  if (s.length < 10 || /\s/.test(s)) return false;          // real names and addresses have spaces
+  if (!/^[A-Za-z]+$/.test(s)) return false;
+  const innerCaps = (s.slice(1).match(/[A-Z]/g) || []).length;
+  const vowels = (s.match(/[aeiou]/gi) || []).length / s.length;
+  return innerCaps >= 3 || vowels < 0.2;
+}
+function spamReason_(d) {
+  if (String(d.hp || '').trim()) return 'hidden field was filled in';
+  if (d.el !== undefined && d.el !== null && d.el !== '' && Number(d.el) < 3000) return 'submitted ' + Number(d.el) + ' ms after the page loaded';
+  if (gibberish_(d.name)) return 'random-letter name';
+  if (gibberish_(d.message)) return 'random-letter message';
+  if (gibberish_(d.address) && !/\d/.test(String(d.address || ''))) return 'random-letter address';
+  if (/https?:\/\/|www\./i.test(String(d.name || '') + ' ' + String(d.address || ''))) return 'link in the name or address';
+  return '';
+}
+
+// Run once from the editor (12/4/2026): removes our own test rows from Leads and moves bot rows to Spam.
+function tidyLeadLog() {
+  const ss = SpreadsheetApp.openById(LOG_SHEET_ID);
+  const sh = ss.getSheetByName(LOG_TAB);
+  const vals = sh.getDataRange().getValues();
+  let moved = 0, removed = 0;
+  for (let r = vals.length - 1; r >= 1; r--) {
+    const v = vals[r], name = String(v[2] || ''), email = String(v[3] || '');
+    const isTest = !name || /^zztest/i.test(name) || /^zztest/i.test(email) || name === 'Test Row';
+    const why = spamReason_({ name: name, address: v[5], message: v[7] });
+    if (isTest) { sh.deleteRow(r + 1); removed++; }
+    else if (why) {
+      logToTab_(SPAM_TAB, ['Timestamp', 'Reason'].concat(LOG_HEADERS.slice(1, 11)), [v[0], why + ' (moved from Leads)'].concat(v.slice(1, 11)));
+      sh.deleteRow(r + 1); moved++;
+    }
+  }
+  Logger.log('Leads tidy: removed ' + removed + ' test rows, moved ' + moved + ' bot rows to Spam, ' + (sh.getLastRow() - 1) + ' rows left.');
 }
 
 function out_(obj) {
