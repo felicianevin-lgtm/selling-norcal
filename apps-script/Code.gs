@@ -370,6 +370,20 @@ function tidyLeadLog() {
   Logger.log('Leads tidy: removed ' + removed + ' test rows, moved ' + moved + ' bot rows to Spam, ' + (sh.getLastRow() - 1) + ' rows left.');
 }
 
+// Run from the editor after testing: removes ZZTEST rows from the Spam and Scans tabs.
+function removeTestRows() {
+  const ss = SpreadsheetApp.openById(LOG_SHEET_ID);
+  let n = 0;
+  [[SPAM_TAB, [3, 4]], [SCAN_TAB, [5]]].forEach(function (t) {
+    const sh = ss.getSheetByName(t[0]); if (!sh) return;
+    const vals = sh.getDataRange().getValues();
+    for (let r = vals.length - 1; r >= 1; r--) {
+      if (t[1].some(function (c) { return /zztest|^QwRtYpLkJhGfDsAz$/i.test(String(vals[r][c] || '')); })) { sh.deleteRow(r + 1); n++; }
+    }
+  });
+  Logger.log('Removed ' + n + ' test rows.');
+}
+
 function out_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }

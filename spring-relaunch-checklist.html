@@ -101,6 +101,7 @@ footer b{color:#bdb5a4;font-weight:500}
 
       <div class="card">
         <form id="form" novalidate>
+          <div style="position:absolute;left:-9999px;top:auto;width:1px;height:1px;overflow:hidden" aria-hidden="true"><label for="company_site">Leave this field empty</label><input type="text" id="company_site" name="company_site" tabindex="-1" autocomplete="off"></div>
           <h2 id="formtitle">Get the guide</h2>
           <p class="sub">Tell us where to send it. No pressure.</p>
           <label for="name">Name</label>
@@ -170,6 +171,7 @@ footer b{color:#bdb5a4;font-weight:500}
 
 <script>
 // ---- CONFIG: one page serves every postcard QR via ?g=  ----
+const T0 = Date.now();   // page-load time, sent with the form so the lead script can drop instant (bot) submissions
 const LEAD_ENDPOINT = "https://script.google.com/macros/s/AKfycbwTSIq6BbarAIW6ekFfefYQFGG1w6wgeR9Lem89qo9JdAlKnaVdmlbv4DRMhiMX3_n8/exec";            // Google Apps Script Web App /exec URL (apps-script/Code.gs) -> Follow Up Boss. Empty = demo mode (no send).
 const FELLO_URL     = "https://beliamartinez.exprealty.com/seller/valuation/"; // Belia's eXp home valuation page (changed from Fello 11/11/26)
 const OFFERS = {
@@ -217,7 +219,7 @@ $("form").addEventListener("submit", async e=>{
   if(v("phone") && !f.consent.checked){ $("err").textContent="Please check the consent box if you'd like us to text or call the number you entered, or leave the number blank."; $("err").style.display="block"; return; }
   $("submit").disabled=true; $("submit").textContent="Sending…";
   const payload={name:v("name"),email:v("email"),phone:v("phone"),address:v("address"),consent:f.consent.checked,offer:o.tag,
-                 tags:o.fubTags,source:"Postcard QR",page:location.href,ts:new Date().toISOString()};
+                 tags:o.fubTags,source:"Postcard QR",page:location.href,ts:new Date().toISOString(),hp:f.company_site?f.company_site.value:"",el:Date.now()-T0};
   try{ if(LEAD_ENDPOINT){ await fetch(LEAD_ENDPOINT,{method:"POST",mode:"no-cors",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}); } }catch(err){}
   f.style.display="none"; $("thanks").style.display="block";
   try{ $("dl").click(); }catch(err){}
